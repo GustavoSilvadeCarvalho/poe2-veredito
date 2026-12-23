@@ -55,3 +55,9 @@ jobs:
         with:
           files: dist/*Setup.exe
           generate_release_notes: true
+      - name: Rascunho com as fotos (execução manual, invisível para o público e para o app)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "rascunho-${{ github.run_number }}" --draft --title "Rascunho ${{ github.run_number }}" --notes "Fotos do teste de instalação." fotos/*.png
