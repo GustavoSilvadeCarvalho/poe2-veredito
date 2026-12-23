@@ -1,0 +1,42 @@
+# Instala uma versão antiga de mentira e confere se ela se atualiza sozinha para a última Release.
+name: testar-atualizacao
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  atualizar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Gerar a versão 0.0.1
+        shell: pwsh
+        run: |
+          (Get-Content veredito/version.py -Raw) -replace 'VERSION = "[^"]+"', 'VERSION = "0.0.1"' | Set-Content veredito/version.py
+          python installer/make_version_info.py
+          python -m pip install pyinstaller==6.11.1
+          cd installer
+          pyinstaller --noconfirm --distpath ../dist --workpath ../build veredito.spec
+          cd ..
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /DAppVersion=0.0.1 installer\setup.iss
+      - name: Instalar a antiga e esperar ela virar a nova
+        shell: pwsh
+        run: |
+          Start-Process (Get-Item dist/*Setup.exe).FullName "/SILENT /SUPPRESSMSGBOXES /NORESTART" -Wait:$false
+          $exe = "$env:LOCALAPPDATA\Programs\PoE2 Veredito\PoE2Veredito.exe"
+          $seen = ""
+          foreach ($i in 1..90) {
+            Start-Sleep 2
+            $v = if (Test-Path $exe) { (Get-Item $exe).VersionInfo.FileVersion } else { "nada" }
+            if ($v -ne $seen) { "$($i * 2)s: $v"; $seen = $v }
+            if ($v -notin "nada", "0.0.1") { break }
+          }
+          Start-Sleep 15
+          $app = Get-Process PoE2Veredito -ErrorAction SilentlyContinue
+          "Instalada: $seen. Aberta: $($app.MainWindowTitle)"
+          if ($seen -in "", "nada", "0.0.1" -or -not $app) { throw "Não atualizou" }
