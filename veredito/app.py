@@ -119,7 +119,8 @@ class App:
                 and ui.on_screen(saved[0], saved[1], r):
             x, y = saved[:2]
             w, h = max(w, saved[2]), max(round(H_MIN * self.s), saved[3])
-        h = min(h, r.winfo_screenheight() - 90)
+        h = min(h, r.winfo_screenheight() - y - round(90 * self.s)) if y >= 0 else h   # sem cobrir a barra de tarefas
+        h = max(h, round(H_MIN * self.s))
         self.full_h = h
         r.minsize(w if w < round(W * self.s) else round(W * self.s), 0)
         r.geometry(f"{w}x{h}+{x}+{y}")
