@@ -55,6 +55,8 @@ DEFENCE_REFS = {"#% increased Armour", "#% increased Evasion Rating", "#% increa
                 "#% increased Armour and Evasion", "#% increased Armour and Energy Shield",
                 "#% increased Evasion and Energy Shield", "#% increased Armour, Evasion and Energy Shield"}
 
+ES_SCALE = 3   # quanto 1 de Escudo de Energia vale em Armadura ou Evasão, pelos valores das bases
+
 _RES_RE = re.compile(r"^#% to (.+?) Resistances?$")
 
 
@@ -174,6 +176,7 @@ class Result:
     stack: int = 1
     ceiling_ex: float | None = None  # por quanto sai um igual ou melhor que o seu
     unknown_money: int = 0           # anúncios em moeda sem câmbio conhecido
+    rare_implicit: bool = False      # poucos com o mesmo implícito, e bem mais caros
     rare_rolls: bool = False         # único com valores que quase ninguém tem à venda
 
 
@@ -365,8 +368,10 @@ def _defence_filters(item: Item, cfg: dict) -> list:
     to_max = max(1.0, 1.2 / (1 + item.quality / 100))
     vals = [("ar", "Armadura", item.armour), ("ev", "Evasão", item.evasion), ("es", "Escudo de Energia", item.es)]
     vals.sort(key=lambda v: v[2], reverse=True)
-    share = cfg.get("defesa_secundaria_min", 0.5)
-    return [(k, name, v * to_max) for k, name, v in vals if v and v >= share * vals[0][2]]
+    # Escudo de Energia vem em números uns 3x menores que Armadura e Evasão: 186 de ES equivale a uns 560 de Evasão
+    size = {k: v * (ES_SCALE if k == "es" else 1) for k, _, v in vals}
+    share = cfg.get("defesa_secundaria_min", 0.25)
+    return [(k, name, v * to_max) for k, name, v in vals if v and size[k] >= share * max(size.values())]
 
 
 # --------------------------------------------------------------------------- pesos dos mods
@@ -795,10 +800,46 @@ def _price_high_rolls(item, query, common, client, rates, cfg, res, log):
     return found, listings
 
 
+def _price_same_implicit(item, query, common, client, rates, cfg, res, log):
+    """Peito: o implícito é da base e só ela tem. Se quem tem o mesmo implícito pede bem mais, esse é o preço.
+
+    `common` = (busca, anúncios) do preço comum. Devolve (filtros a mais, busca, anúncios) do que deve virar o preço.
+    """
+    implicit = next((m for m in item.mods if m.kind == "implicit" and m.trade_id), None)
+    if not cfg.get("comparar_implicito", True) or item.category != "armour.chest" or not implicit \
+            or len(common[1]) < 3:
+        return [], *common
+    log("Comparando com quem tem o mesmo implícito...")
+    q = _copy(query)
+    group = [{"type": "and", "filters": [{"id": implicit.trade_id}]}]
+    q["stats"] += group
+    found = client.search(q)
+    listings = [x for x in _fetch_listings(client, rates, found) if not is_own_listing(item, x)]
+    if not listings:
+        return [], *common
+    usual = price_from([x.price_ex for x in common[1]], cfg)[0]
+    if len(listings) < 3:
+        if listings[0].price_ex >= 3 * usual:
+            res.rare_implicit = True
+            res.price_caveats.append(f"Só {len(listings)} parecido(s) com \"{implicit.text}\" à venda, a partir de "
+                                     f"{fmt_ex(listings[0].price_ex)}. É pouco para dar preço: confira no trade.")
+        return [], *common
+    better = price_from([x.price_ex for x in listings], cfg)[0]
+    if better < cfg.get("implicito_ganho_min", 1.3) * usual:
+        res.notes.append(f"O implícito \"{implicit.text}\" não muda o preço.")
+        return [], *common
+    res.used.append(f"Implícito: {implicit.text}")
+    res.warnings.append(f"Com \"{implicit.text}\", parecidos saem por volta de {fmt_ex(better)}. "
+                        f"Sem ele, por {fmt_ex(usual)}.")
+    return group, found, listings
+
+
 def compare_listing(item: Item, raw: dict, cfg: dict, metric_key: str | None, base: list) -> list:
     """Diferença entre um anúncio e o seu item. `base` = [(campo do trade, nome, seu valor)] de DPS ou defesa."""
     ext = raw.get("extended") or {}
-    diffs = [Diff(name, ext[k], v) for k, name, v in base if ext.get(k) is not None]
+    # peça sem uma das defesas da sua conta como zero nela, não como "sem informação"
+    known = any(ext.get(k) is not None for k, _, _ in base)
+    diffs = [Diff(name, ext.get(k) or 0, v) for k, name, v in base if known]
     lines = [ln for k in ("implicitMods", "explicitMods", "fracturedMods", "craftedMods", "desecratedMods", "mutatedMods")
              for t in _mod_texts(raw.get(k)) for ln in t.split("\n")]
     mods = parse_mods(lines, item.category)
@@ -1161,10 +1202,13 @@ def analyze(item: Item, client: TradeClient, rates: Rates, cfg: dict, log=None, 
     # 1) percentil pela força bruta (DPS ou defesa)
     if key and item.rarity != "unique":
         log(f"Contando itens parecidos ({label})...")
-        better = client.search(_with_equipment(base_q, search_key, mn=search_val + 0.1))
+        same_type = base_q
+        for k, _, _ in defences[1:]:   # peça híbrida conta só contra híbridas do mesmo tipo
+            same_type = _with_equipment(same_type, k, mn=1)
+        better = client.search(_with_equipment(same_type, search_key, mn=search_val + 0.1))
         res.better_total = better.get("total", 0)
         # se só os melhores já passam do teto da API, o total também passa: não gasta outra consulta
-        res.similar_total = API_CAP if res.better_total >= API_CAP else client.search(base_q).get("total", 0)
+        res.similar_total = API_CAP if res.better_total >= API_CAP else client.search(same_type).get("total", 0)
         res.capped = res.similar_total >= API_CAP
         if res.similar_total and not (res.capped and res.better_total >= API_CAP):
             # com o total no teto, o total real é maior: o valor vira um mínimo ("pelo menos X%")
@@ -1250,6 +1294,11 @@ def analyze(item: Item, client: TradeClient, rates: Rates, cfg: dict, log=None, 
         elif tight_prices:
             res.price_caveats.append(f"Só {len(tight_prices)} à venda têm todos os seus mods: "
                                      "seu item pode valer mais que o preço exibido.")
+    same_implicit = []
+    if item.rarity == "rare":
+        query = tight_q if all_mods else band_q
+        same_implicit, band, listings = _price_same_implicit(item, query, (band, listings), client, rates, cfg, res, log)
+        prices = [x.price_ex for x in listings]
     if step:
         res.notes.append(f"A busca foi afrouxada {step} vez(es) porque quase não havia concorrentes.")
     if defence_label:
@@ -1292,7 +1341,7 @@ def analyze(item: Item, client: TradeClient, rates: Rates, cfg: dict, log=None, 
     def search_better():
         q = _copy(band_q)
         top = chosen + [c for c in left if c.weight >= main_w]
-        q["stats"] = _stats_groups(forced, top, cfg, need_all=True, factor=1.0)
+        q["stats"] = _stats_groups(forced, top, cfg, need_all=True, factor=1.0) + same_implicit
         if key == "dps":
             q = _with_equipment(q, search_key, mn=search_val)
         else:
@@ -1329,6 +1378,9 @@ def drop_if_outclassed(item: Item, res: Result, cfg: dict) -> None:
 
 def decide(item: Item, res: Result, cfg: dict) -> Result:
     _decide(item, res, cfg)
+    if res.rare_implicit and res.verdict in ("DESCARTAR", "VENDER"):
+        res.verdict = "CONFERIR"
+        res.reason += " Mas os poucos com o mesmo implícito pedem bem mais."
     if res.rare_rolls and res.verdict == "DESCARTAR":
         res.verdict = "CONFERIR"
         res.reason += " Mas os valores dele são altos, e quase ninguém tem igual à venda."

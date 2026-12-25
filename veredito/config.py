@@ -56,7 +56,9 @@ DEFAULT_CONFIG = {
     "arma_elemental_min": 0.70,       # o mesmo para dano elemental. Entre os dois, compara pelo DPS total
     "separar_corrompido": True,       # item limpo só é comparado com itens não corrompidos
     "armadura_usar_defesa": True,     # defesa entra como filtro secundário em armaduras
-    "defesa_secundaria_min": 0.50,    # segunda defesa entra no filtro se for ao menos metade da maior
+    "defesa_secundaria_min": 0.25,    # segunda defesa entra no filtro a partir de 1/4 da maior (ES conta 3x)
+    "comparar_implicito": True,       # peito: busca também quem tem o mesmo implícito
+    "implicito_ganho_min": 1.3,       # e usa esse preço se for ao menos 1,3x o comum
     "faixa_defesa_min": 0.80,         # concorrente precisa ter pelo menos 80% da sua defesa
     "fator_valor_mod": 0.80,          # mod do concorrente precisa ter >= 80% do seu valor
     "max_mods_busca": 4,              # usa só os N mods de maior peso

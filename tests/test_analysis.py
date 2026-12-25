@@ -434,6 +434,59 @@ class WoeShroud(unittest.TestCase):
             self.assertAlmostEqual(eq["ar"]["min"], 337 * .8 * f, delta=.1)
             self.assertAlmostEqual(eq["ev"]["min"], 305 * .8 * f, delta=.1)
 
+    def test_energy_shield_hybrid_is_not_compared_with_pure_evasion(self):
+        # caso real: 593 de Evasão e 186 de ES era comparado só pela Evasão, com peitos sem ES
+        _, c = self.run_item([8.0] * 10, VIPER_SUIT)
+        eq = c.queries[-1]["filters"]["equipment_filters"]["filters"]
+        self.assertAlmostEqual(eq["ev"]["min"], 593 * 1.2 * .8, delta=.1)
+        self.assertAlmostEqual(eq["es"]["min"], 186 * 1.2 * .8, delta=.1)
+    def test_listing_without_one_of_the_defences_counts_as_zero(self):
+        diffs = A.compare_listing(parse(VIPER_SUIT), {"extended": {"ev": 712}}, cfg(), "ev",
+                                  [("ev", "Evasão", 711.6), ("es", "Escudo de Energia", 223.2)])
+        self.assertEqual([d.sign for d in diffs], [0, -1])
+
+
+VIPER_SUIT = """Item Class: Body Armours
+Rarity: Rare
+Viper Suit
+Reckoner Jacket
+--------
+Evasion Rating: 593 (augmented)
+Energy Shield: 186 (augmented)
+--------
+Requires: Level 61, 58 Dex, 58 Int
+--------
+Item Level: 73
+--------
+{ Implicit Modifier }
+Gain 1 Tailwind when you enter Stealth
+--------
+{ Prefix Modifier "Illusory" (Tier: 2) }
+100(92-100)% increased Evasion and Energy Shield
+{ Suffix Modifier "of the Lightning" (Tier: 2) }
++37(36-40)% to Lightning Resistance
+{ Suffix Modifier "of the Kiln" (Tier: 5) }
++22(21-25)% to Fire Resistance"""
+
+
+class SameImplicit(unittest.TestCase):
+    def run_item(self, same, **kw):
+        def prices(q):
+            return same if "implicit.stat_3863309166" in str(q["stats"]) else [1.0] * 20
+        return A.analyze(parse(VIPER_SUIT), ScriptedClient(prices), rates(), cfg(**{**WH, **kw}))
+    def test_pricier_implicit_sets_the_price(self):
+        res = self.run_item([20.0, 22.0, 25.0, 30.0, 30.0, 40.0])
+        self.assertEqual((res.verdict, res.price_ex), ("VENDER", 27.5))
+        self.assertTrue(any("Tailwind" in w for w in res.warnings))
+    def test_same_price_keeps_the_bigger_sample(self):
+        res = self.run_item([1.0] * 5)
+        self.assertEqual((res.price_ex, len(res.listings)), (1.0, 20))
+    def test_one_expensive_listing_is_not_a_price(self):
+        res = self.run_item([300.0])
+        self.assertEqual((res.verdict, res.price_ex), ("CONFERIR", 1.0))
+        self.assertTrue(any("Só 1" in x for x in res.price_caveats))
+    def test_can_be_turned_off(self):
+        self.assertEqual(self.run_item([20.0] * 6, comparar_implicito=False).price_ex, 1.0)
 
 
 SOL_CORE = """Item Class: Crossbows
